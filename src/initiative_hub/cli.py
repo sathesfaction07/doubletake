@@ -2,7 +2,7 @@
 
 Exit codes gate on what is demonstrable, and specifically NOT on ambiguity:
 
-  `check`   1 on a CONFLICTING date column, or an unreadable row. A conflicting column has no
+  `check`   1 on a CONFLICTING date column, an unreadable row, or no date to read at all. A conflicting column has no
             consistent order, so parsing it as a unit is guaranteed wrong for some rows.
             NOT on an unknowable column. Unknowability is a property of the data a submitter
             produced, and a gate that fires whenever a team happens to submit on the first of the
@@ -12,7 +12,10 @@ Exit codes gate on what is demonstrable, and specifically NOT on ambiguity:
             rather than inherit a number with an unstated caveat.
 
   `audit`   1 only if INFERENCE gets a resolved row wrong. The fixed-locale baseline is wrong on
-            many by design -- that is the finding, not a regression.
+            many by design -- that is the finding, not a regression. Also 1 when no row could be
+            scored, because then nothing was tested.
+
+Exit 2 means the question was wrong: a missing file, a misspelt field, a bad setting.
 """
 
 from __future__ import annotations
@@ -21,16 +24,19 @@ import sys
 from pathlib import Path
 
 import click
+from pydantic import ValidationError
 
 from .columns import infer_order
 from .config import Settings
 from .dates import ambiguity_probability, informative_rows_needed, read, unknowable_probability
 from .intake import (
+    InputError,
     amount_verdicts,
     analyse,
     date_readings,
     load_submissions,
     load_truth,
+    require_field,
     slice_by,
 )
 from .measure import compare_column, rollup
@@ -48,12 +54,27 @@ from .render import (
 )
 
 
-def _load(settings: Settings):
+def _load(settings: Settings, *fields: str):
     submissions, problems = load_submissions(settings.submissions)
+    for field in fields:
+        require_field(submissions, field)
     return submissions, problems
 
 
-@click.group()
+class PlainErrors(click.Group):
+    """A wrong path or setting is one line and exit 2, not a stack trace."""
+
+    def invoke(self, ctx: click.Context):
+        try:
+            return super().invoke(ctx)
+        except InputError as error:
+            raise click.UsageError(str(error)) from error
+        except ValidationError as error:
+            lines = [f"IH_{str(e['loc'][0]).upper()}: {e['msg']}" for e in error.errors()]
+            raise click.UsageError("; ".join(lines)) from error
+
+
+@click.group(cls=PlainErrors)
 @click.version_option()
 def cli() -> None:
     """Validate initiative submissions, starting from dates that read two ways."""
@@ -63,7 +84,7 @@ def cli() -> None:
 def check() -> None:
     """Report what the dataset establishes about its own date format."""
     settings = Settings()
-    submissions, problems = _load(settings)
+    submissions, problems = _load(settings, settings.date_field, settings.amount_field)
     report = analyse(
         submissions,
         date_field=settings.date_field,
@@ -73,6 +94,9 @@ def check() -> None:
     click.echo(render_report(report))
 
     order = report.date_verdict.order
+    if order is ColumnOrder.EMPTY:
+        click.echo("\nFAIL: there is not one readable date here, so nothing was checked.")
+        sys.exit(1)
     if order is ColumnOrder.CONFLICTING or problems:
         click.echo("\nFAIL: a conflicting date column has no consistent order, so parsing it as a")
         click.echo("  unit is guaranteed wrong for some rows; an unreadable row is a submission we")
@@ -90,7 +114,8 @@ def check() -> None:
 def report(sliced: bool, output: Path | None) -> None:
     """Full intake report, optionally per slice."""
     settings = Settings()
-    submissions, problems = _load(settings)
+    slices = [settings.slice_by] if sliced else []
+    submissions, problems = _load(settings, settings.date_field, settings.amount_field, *slices)
     dataset = analyse(
         submissions,
         date_field=settings.date_field,
@@ -101,7 +126,8 @@ def report(sliced: bool, output: Path | None) -> None:
 
     comparisons = []
     if sliced:
-        truth, _ = load_truth(settings.truth)
+        # Only the synthetic corpus knows the true dates. Real submissions have no such file.
+        truth = load_truth(settings.truth)[0] if settings.truth.exists() else {}
         verdicts = []
         for name, group in sorted(slice_by(submissions, settings.slice_by).items()):
             readings = date_readings(group, settings.date_field)
@@ -114,7 +140,7 @@ def report(sliced: bool, output: Path | None) -> None:
 
     if output:
         output.mkdir(parents=True, exist_ok=True)
-        totals = rollup(comparisons)
+        totals = rollup(comparisons) if sliced else None
         (output / "report.json").write_text(
             report_json(dataset, comparisons, totals), encoding="utf-8"
         )
@@ -127,9 +153,8 @@ def report(sliced: bool, output: Path | None) -> None:
         click.echo(f"\nwrote {output / 'report.json'}, readings.csv and duplicates.csv")
 
     if not dataset.is_aggregatable:
-        click.echo("\nFAIL: this dataset is not aggregatable as it stands, so a total computed from")
-        click.echo("  it needs a caveat travelling with it. Fix the reported problems or opt in")
-        click.echo("  deliberately.")
+        click.echo("\nFAIL: a total from this dataset needs the caveats above travelling with it. Fix")
+        click.echo("  what they name, or opt in deliberately.")
         sys.exit(1)
 
 
@@ -138,7 +163,7 @@ def report(sliced: bool, output: Path | None) -> None:
 def audit(output: Path | None) -> None:
     """Score a fixed-locale parser against inference, using known true dates."""
     settings = Settings()
-    submissions, problems = _load(settings)
+    submissions, problems = _load(settings, settings.date_field, settings.slice_by)
     truth, truth_problems = load_truth(settings.truth)
 
     comparisons = []
@@ -172,9 +197,13 @@ def audit(output: Path | None) -> None:
         click.echo("  nothing above can be scored against it")
         sys.exit(1)
 
+    if not totals.scored:
+        click.echo("\nFAIL: no submission has a known true date, so nothing was scored")
+        sys.exit(1)
     if totals.fixed_silently_wrong:
-        click.echo(f"\nA fixed-locale parser is silently wrong on {totals.fixed_silently_wrong} row(s)"
-                   f" here. Not a failure of\n  this run -- it IS the finding.")
+        click.echo(f"\nOne parser for everybody is silently wrong on {totals.day_first_silently_wrong}"
+                   f" row(s) reading day first, and on\n  {totals.month_first_silently_wrong}"
+                   f" reading month first. Not a failure of this run -- it IS the finding.")
 
     # Gate on the approach actually shipped. Failing because the baseline is bad would fire on every
     # run, and a check that always fires carries no information.
@@ -218,10 +247,12 @@ def rows_needed() -> None:
     """The arithmetic: how many rows before a column's date order is knowable."""
     settings = Settings()
     single = ambiguity_probability()
-    click.echo("A date reads two ways when its DAY field is 12 or less, because the month field")
-    click.echo("always is. So the count is 12 months x 12 days, over the days in the year.\n")
-    click.echo(f"  P(one date is ambiguous) = 144/365 = {single:.4f}")
-    click.echo(f"  leap year                = 144/366 = {ambiguity_probability(year=2024):.4f}\n")
+    click.echo("A date says nothing about its order when its DAY field is 12 or less, because the")
+    click.echo("month field always is. That is 12 months x 12 days, over the days in the year.\n")
+    click.echo(f"  P(one date proves nothing) = 144/365 = {single:.4f}")
+    click.echo(f"  leap year                  = 144/366 = {ambiguity_probability(year=2024):.4f}\n")
+    click.echo("12 of the 144 read the same both ways, such as 05/05. The other 132 read as two")
+    click.echo("different dates.\n")
     click.echo(probability_table([1, 2, 3, 5, 8, 12, 20], unknowable_probability))
     click.echo(f"rows needed for {settings.confidence:.0%} confidence the order is knowable: "
                f"{informative_rows_needed(settings.confidence)}")
@@ -236,7 +267,7 @@ def rows_needed() -> None:
 def fields() -> None:
     """Every non-clean value in the amount column, with how it was interpreted."""
     settings = Settings()
-    submissions, _ = _load(settings)
+    submissions, _ = _load(settings, settings.amount_field)
     click.echo(render_fields(amount_verdicts(submissions, settings.amount_field)))
 
 
@@ -244,7 +275,7 @@ def fields() -> None:
 def dates() -> None:
     """Every date reading, under both orders."""
     settings = Settings()
-    submissions, _ = _load(settings)
+    submissions, _ = _load(settings, settings.date_field)
     click.echo(render_readings(date_readings(submissions, settings.date_field)))
 
 

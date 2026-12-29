@@ -72,6 +72,8 @@ def render_report(report: DatasetReport) -> str:
     out.write(f"  total            {money(coverage.total)}\n")
     out.write(f"  coverage         {pct(coverage.coverage)}  ({coverage.included} of {coverage.rows} rows)\n")
     out.write(f"  excluded         {coverage.excluded}\n")
+    if len(coverage.currencies) > 1:
+        out.write(f"  NO TOTAL         amounts in {', '.join(coverage.currencies)} cannot be added\n")
     out.write("  A total is never shown without its coverage. A sum over a column that skipped rows\n")
     out.write("  is not wrong, it is unlabelled -- and the label is what keeps it off a slide.\n")
 
@@ -93,8 +95,8 @@ def render_report(report: DatasetReport) -> str:
             out.write(f"  {problem}\n")
 
     out.write(f"\naggregatable: {report.is_aggregatable}\n")
-    if not report.is_aggregatable:
-        out.write("  A figure computed from this dataset needs a caveat travelling with it.\n")
+    for caveat in report.caveats:
+        out.write(f"  - {caveat}\n")
     return out.getvalue()
 
 
@@ -142,7 +144,9 @@ def render_comparison(comparisons: Sequence[ColumnComparison], totals: Rollup) -
     out.write(f"  order established         {totals.established}  ({pct(totals.established_share)})\n")
     out.write(f"  unknowable                {totals.unknowable}\n")
     out.write(f"  conflicting               {totals.conflicting}\n")
-    out.write(f"  fixed: silently wrong     {totals.fixed_silently_wrong}\n")
+    out.write(f"  fixed: silently wrong     {totals.fixed_silently_wrong}   (the worse order for each slice)\n")
+    out.write(f"    day first everywhere    {totals.day_first_silently_wrong}\n")
+    out.write(f"    month first everywhere  {totals.month_first_silently_wrong}\n")
     out.write(f"  fixed: parse failures     {totals.fixed_parse_failures}\n")
     out.write(f"  inference: refused        {totals.inference_refused}\n")
     out.write(f"  inference: wrong          {totals.inference_wrong}\n")
@@ -163,20 +167,18 @@ def render_comparison(comparisons: Sequence[ColumnComparison], totals: Rollup) -
     return out.getvalue()
 
 
-def render_readings(readings: Sequence[DateReading], limit: int = 40) -> str:
+def render_readings(readings: Sequence[DateReading]) -> str:
     out = io.StringIO()
-    out.write(f"{'row':>5}{'raw':<18}{'ambiguity':<14}{'day-first':<13}"
+    out.write(f"{'row':>5}  {'raw':<26}{'ambiguity':<14}{'day-first':<13}"
               f"{'month-first':<13}{'diverge':>8}  order implied\n")
-    out.write("-" * 88 + "\n")
-    for reading in readings[:limit]:
+    out.write("-" * 98 + "\n")
+    for reading in readings:
         day = reading.day_first.isoformat() if reading.day_first else "-"
         month = reading.month_first.isoformat() if reading.month_first else "-"
         gap = days(reading.divergence_days) if reading.divergence_days is not None else "-"
         implied = reading.implied_order.value if reading.implied_order else "-"
-        out.write(f"{reading.row or 0:>5}{reading.raw[:16]:<18}{reading.ambiguity.value:<14}"
+        out.write(f"{reading.row or 0:>5}  {reading.raw[:24]:<26}{reading.ambiguity.value:<14}"
                   f"{day:<13}{month:<13}{gap:>8}  {implied}\n")
-    if len(readings) > limit:
-        out.write(f"  ... and {len(readings) - limit} more\n")
 
     counts = dict.fromkeys(Ambiguity, 0)
     for reading in readings:
@@ -189,16 +191,16 @@ def render_readings(readings: Sequence[DateReading], limit: int = 40) -> str:
     return out.getvalue()
 
 
-def render_fields(verdicts: Sequence[FieldVerdict], limit: int = 30) -> str:
+def render_fields(verdicts: Sequence[FieldVerdict]) -> str:
     out = io.StringIO()
     out.write(f"{'raw':<26}{'kind':<12}{'value':>14}{'aggregatable':>14}  note\n")
     out.write("-" * 100 + "\n")
-    shown = [item for item in verdicts if item.kind is not FieldKind.TYPED][:limit]
+    shown = [item for item in verdicts if item.kind is not FieldKind.TYPED]
     for item in shown:
         value = money(item.value)
         out.write(f"{item.raw[:24]!r:<26}{item.kind.value:<12}{value:>14}"
                   f"{item.aggregatable!s:>14}  {item.note or ''}\n")
-    out.write(f"\n(showing {len(shown)} non-clean value(s) of {len(verdicts)} total)\n")
+    out.write(f"\n({len(shown)} non-clean value(s) of {len(verdicts)} total)\n")
     out.write("\n  WRONG_UNIT is the interesting one: it parses perfectly and cannot be summed with\n")
     out.write("  the column it sits in, so a check that only looks for parse failures never sees it.\n")
     return out.getvalue()
@@ -215,7 +217,9 @@ def probability_table(rows: Sequence[int], probability) -> str:
 
 
 def report_json(report: DatasetReport, comparisons: Sequence[ColumnComparison],
-                totals: Rollup) -> str:
+                totals: Rollup | None) -> str:
+    """`totals` is None, and `slices` null, when no slices were examined: a row of zeros would say
+    that they were, and that nothing was wrong."""
     return json.dumps(
         {
             "rows": report.rows,
@@ -240,6 +244,7 @@ def report_json(report: DatasetReport, comparisons: Sequence[ColumnComparison],
                 "included": report.amount_coverage.included,
                 "excluded": report.amount_coverage.excluded,
                 "complete": report.amount_coverage.is_complete,
+                "currencies": report.amount_coverage.currencies,
                 "kinds": {kind.value: count for kind, count in report.amount_kinds.items()},
             },
             "duplicates": [
@@ -247,7 +252,8 @@ def report_json(report: DatasetReport, comparisons: Sequence[ColumnComparison],
                 for g in report.duplicates
             ],
             "aggregatable": report.is_aggregatable,
-            "slices": [
+            "caveats": report.caveats,
+            "slices": None if totals is None else [
                 {
                     "slice": item.field,
                     "order": item.verdict.order.value,
@@ -264,14 +270,17 @@ def report_json(report: DatasetReport, comparisons: Sequence[ColumnComparison],
                 }
                 for item in comparisons
             ],
-            "totals": {
+            "totals": None if totals is None else {
                 "columns": totals.columns,
                 "rows": totals.rows,
                 "established": totals.established,
                 "unknowable": totals.unknowable,
                 "conflicting": totals.conflicting,
                 "fixed_silently_wrong": totals.fixed_silently_wrong,
+                "day_first_silently_wrong": totals.day_first_silently_wrong,
+                "month_first_silently_wrong": totals.month_first_silently_wrong,
                 "fixed_parse_failures": totals.fixed_parse_failures,
+                "scored": totals.scored,
                 "inference_refused": totals.inference_refused,
                 "inference_wrong": totals.inference_wrong,
                 "columns_looking_healthy": totals.columns_looking_healthy,

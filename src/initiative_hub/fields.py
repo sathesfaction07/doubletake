@@ -4,12 +4,14 @@ The brief names "users entering free-text in structured fields". The failure is 
 cannot be read -- that part is obvious. It is that an aggregate over the column **still computes**,
 over whatever subset happened to parse, and then gets reported as though it covered the column.
 
-Five outcomes. Two of the splits carry the weight:
+Six outcomes. Three of the splits carry the weight:
 
   * COERCED vs TYPED -- a coercion is an interpretation someone should be able to object to, so it
     is recorded rather than blended into a clean parse.
   * WRONG_UNIT vs COERCED -- a `15%` in a savings column parses perfectly and cannot be summed with
     a currency amount, so it is invisible to any check that only looks for parse failures.
+  * TWO_WAYS vs COERCED -- `12.000` and `12,5` depend on where the writer comes from, exactly like
+    `03/04/2026`, so they are refused and named.
 """
 
 from __future__ import annotations
@@ -20,6 +22,13 @@ from collections.abc import Sequence
 from .models import AggregateCoverage, FieldKind, FieldVerdict
 
 CURRENCY = "$£€¥₹"
+CURRENCY_CODES = {"USD": "$", "GBP": "£", "EUR": "€", "JPY": "¥", "INR": "₹"}
+CODE = re.compile(rf"^\s*({'|'.join(CURRENCY_CODES)})\b|\b({'|'.join(CURRENCY_CODES)})\s*$", re.IGNORECASE)
+
+# Commas between groups of three, or the Indian way: 1,23,456. Anything else is not a separator.
+GROUPED = re.compile(r"^[+-]?\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?$")
+# One dot and exactly three digits: 12.000 is 12 or 12,000, and money has no thousandths.
+DOT_GROUP = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+$")
 
 # Suffixes that scale a number.
 #
@@ -82,22 +91,27 @@ def read_number(field: str, raw: str) -> FieldVerdict:
             note="hedged: the submitter declined to claim a precise figure",
         )
 
-    if NUMERIC_CORE.match(text):
+    if NUMERIC_CORE.match(text) and not DOT_GROUP.match(text):
         return FieldVerdict(field=field, raw=raw, kind=FieldKind.TYPED, value=float(text))
 
-    ranged = RANGE.match(text)
-    if ranged:
+    working = text
+    notes: list[str] = []
+    named = {symbol for symbol in CURRENCY if symbol in working}
+    working = "".join(character for character in working if character not in CURRENCY)
+    code = CODE.search(working)
+    if code:
+        named.add(CURRENCY_CODES[(code.group(1) or code.group(2)).upper()])
+        working = CODE.sub("", working, count=1)
+    currency = " and ".join(sorted(named)) or None
+    if named:
+        notes.append(f"dropped the currency, {currency}")
+    working = working.strip()
+
+    if RANGE.match(working):
         return FieldVerdict(
             field=field, raw=raw, kind=FieldKind.FREE_TEXT,
             note="a range, not a value -- its midpoint is a number nobody wrote",
         )
-
-    working = text
-    notes: list[str] = []
-
-    if any(symbol in working for symbol in CURRENCY):
-        working = "".join(character for character in working if character not in CURRENCY)
-        notes.append("dropped a currency symbol")
 
     for trailing in ("/yr", "/year", "per year", "pa", "p.a.", "annually"):
         if working.lower().endswith(trailing):
@@ -117,19 +131,31 @@ def read_number(field: str, raw: str) -> FieldVerdict:
                 note="a percentage, not an amount -- parses cleanly and is not summable with one",
             )
 
-    if "," in working:
-        working = working.replace(",", "")
-        notes.append("removed thousands separators")
-
     working, factor = _strip_scale(working.strip())
     if factor != 1.0:
         notes.append(f"applied a x{factor:,.0f} suffix")
+    elif DOT_GROUP.match(working):
+        plain = working.replace(".", "")
+        return FieldVerdict(
+            field=field, raw=raw, kind=FieldKind.TWO_WAYS, currency=currency,
+            note=f"{float(plain):,.0f} with dots between the thousands, or a decimal point",
+        )
+
+    if GROUPED.match(working):
+        working = working.replace(",", "")
+        notes.append("removed thousands separators")
+    elif re.fullmatch(r"[+-]?[\d.,]*\d", working) and "," in working:
+        return FieldVerdict(
+            field=field, raw=raw, kind=FieldKind.TWO_WAYS, currency=currency,
+            note="the comma does not separate thousands: a decimal comma, or a slip",
+        )
 
     working = working.strip()
     if NUMERIC_CORE.match(working):
         return FieldVerdict(
             field=field, raw=raw, kind=FieldKind.COERCED,
             value=float(working) * factor, note="; ".join(notes) or None,
+            currency=currency,
         )
 
     return FieldVerdict(
@@ -153,11 +179,16 @@ def coverage(field: str, verdicts: Sequence[FieldVerdict]) -> AggregateCoverage:
     where the truth is that nobody could tell.
     """
     usable = [item for item in verdicts if item.aggregatable and item.value is not None]
+    currencies = sorted({item.currency for item in usable if item.currency})
+    # An amount without a currency is taken to be in the one the others name. Two of them cannot be
+    # added without an exchange rate, and nothing here has one.
+    summable = usable and len(currencies) <= 1 and not any(" and " in c for c in currencies)
     return AggregateCoverage(
         field=field,
         rows=len(verdicts),
         included=len(usable),
-        total=sum(item.value for item in usable) if usable else None,
+        total=sum(item.value for item in usable) if summable else None,
+        currencies=currencies,
     )
 
 

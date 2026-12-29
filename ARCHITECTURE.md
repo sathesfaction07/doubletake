@@ -90,7 +90,7 @@ value cannot be resolved.
 │    excluded despite parsing cleanly; IDENTICAL values are excluded because     │
 │    they read the same either way.                                             │
 │                                                                              │
-│  resolve()  returns None for EVERY row when the order is not established,     │
+│  resolve()  returns None for every AMBIGUOUS row when no order is established, │
 │    rather than falling back to a default. A default here is the entire         │
 │    failure being examined: it would turn a column that establishes nothing     │
 │    into a full set of plausible dates.                                        │
@@ -107,7 +107,7 @@ value cannot be resolved.
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │              fields.py                          intake.py                     │
 │                                                                              │
-│  FIVE outcomes. Two splits carry      load_submissions()  a row missing its    │
+│  SIX outcomes. Three splits carry     load_submissions()  a row missing its    │
 │  the weight:                            IDENTITY is reported; a row with an    │
 │                                         unreadable VALUE still loads, because  │
 │    typed       clean                    classifying values IS the job          │
@@ -121,6 +121,7 @@ value cannot be resolved.
 │                  with the column.        matching over near-identical titles   │
 │                  Invisible to any        is Kinship's job -- it does        │
 │                  parse-failure check     blocking, similarity and clustering,  │
+│    two_ways    12.000 and 12,5                                                 │
 │    free_text   prose                     and shows single linkage chains       │
 │    empty       nothing claimed, so       transitively below threshold 1.0.     │
 │                  nothing lost            A weaker copy here would duplicate.   │
@@ -145,7 +146,8 @@ value cannot be resolved.
 │                        fixed-locale parser        inference                    │
 │    cannot tell         answers anyway             refuses                      │
 │    trace left          NONE                       a counted refusal            │
-│    this corpus         39 silently wrong          0 wrong, 48 refused          │
+│    this corpus         4 (day first) or 35        0 wrong, 32 refused          │
+│                          (month first) wrong                                  │
 │                                                                              │
 │  Refusals are NOT a cost paid for accuracy. They are the same uncertainty,     │
 │    made visible.                                                              │
@@ -205,19 +207,19 @@ days 1-28  (no pattern)                              0.0%
 ```
 
 **Knowability is set by WHEN people submit, not by how much data you have.** A team with 500 rows and
-a month-end deadline is worse off than a team with 6 rows spread through the month. Quadrupling the
+a deadline in the first days of the month is worse off than a team with 6 rows spread through the month. Quadrupling the
 rows on the deadline pattern changes nothing, and a test asserts it.
 
 ### Three: the silent slice hides inside a loud aggregate
 
 ```
 team           rows        order  inform  ambig  fixWrong  fixFail  looksOK  refused
-engineering      10  conflicting       4      6         6        2    False       10
-facilities        4   unknowable       0      0         0        0    False        4
+engineering      10  conflicting       4      6         6        2    False        6
+facilities        4   unknowable       0      0         0        0    False        0
 finance          14  month_first       9      4         4        9    False        0
 logistics        15    day_first      10      4         4       10    False        0
 marketing         4        empty       0      0         0        4    False        4
-procurement      14   unknowable       0      6         6        0     True       14
+procurement      14   unknowable       0      6         6        0     True        6
 quality          16   unknowable       0     16        16        0     True       16
 support          12    day_first       9      3         3        9    False        0
 ```
@@ -242,17 +244,18 @@ textual dates whose numeric rows stay unresolvable.
 3.  read the date column under BOTH orders, classify each value
       every Ambiguity value occurs, so no corpus assertion is vacuous
 4.  infer the whole-dataset order  -> CONFLICTING (teams write different formats)
-      33 informative, 39 ambiguous, 6 identical, 4 unparseable
+      32 informative, 39 ambiguous, 6 identical, 4 unparseable
       39 rows at risk, 30 of which cross a quarter boundary
       worst divergence 294 days -- enough to move a fiscal year
-5.  read the amount column         -> total 4,412,700 at 92.1% coverage
+5.  read the amount column         -> NO TOTAL: the amounts are in $ and £
       typed 76, coerced 6, wrong_unit 1, free_text 5, empty 1
-      the total NEVER appears without the coverage
+      82 of 89 rows hold an amount; a total NEVER appears without that coverage
 6.  slice by team -> 8 slices, and every ColumnOrder value occurs including EMPTY
       3 established, 3 unknowable, 1 conflicting, 1 empty
 7.  score fixed-locale vs inference against the known dates
-      fixed:     39 silently wrong, 34 parse failures, 2 slices look healthy
-      inference:  0 wrong,          48 refused
+      one parser: 4 silently wrong reading day first, 35 reading month first
+      worse order per team: 39 silently wrong, 34 parse failures, 2 look healthy
+      inference:  0 wrong, 32 refused
 8.  exit 1: not aggregatable, so a total needs a caveat travelling with it
 ```
 
@@ -261,7 +264,7 @@ textual dates whose numeric rows stay unresolvable.
 ## Testing
 
 ```bash
-pytest                          # 111 tests, ~0.2s
+pytest                          # 156 tests, about a second
 pytest --cov=initiative_hub --cov-report=term-missing
 ```
 

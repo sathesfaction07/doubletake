@@ -124,6 +124,17 @@ class DateReading(BaseModel):
         return None
 
     @property
+    def only_date(self) -> date | None:
+        """The date, when there is just one it can be. No column order is needed to read it.
+
+        True of an ISO date, a spelled-out month, `05/05/2026`, and `13/04/2026`. Refusing these
+        along with their ambiguous neighbours threw away dates nobody doubted.
+        """
+        if self.ambiguity is Ambiguity.AMBIGUOUS:
+            return None
+        return self.day_first or self.month_first
+
+    @property
     def divergence_days(self) -> int | None:
         """How far apart the two readings are, when both exist and differ.
 
@@ -205,9 +216,16 @@ class FieldKind(StrEnum):
     currency anyway -- turning two $12,000 entries into $24,015 and reporting 100% coverage.
 
     Detection is NOT general, and the limit is worth stating plainly. Only the percent sign is
-    caught, because it is punctuation rather than a word; `3 hours/week` lands in FREE_TEXT instead,
-    and a column mixing dollars with euros is not detected at all. One unit error is caught here.
-    Unit checking in general is not solved.
+    caught here, because it is punctuation rather than a word; `3 hours/week` lands in FREE_TEXT.
+    A column that mixes currencies is caught in the total (`AggregateCoverage.currencies`), when
+    the submitters wrote the currency. Unit checking in general is not solved.
+    """
+
+    TWO_WAYS = "two_ways"
+    """A number that reads two ways, which is the date problem in the amount column.
+
+    `12.000` is twelve, or twelve thousand written the German way. `12,5` is twelve and a half, or a
+    slip. Both used to be read without a word: as 12, and as 125.
     """
 
     FREE_TEXT = "free_text"
@@ -231,6 +249,8 @@ class FieldVerdict(BaseModel):
     kind: FieldKind
     value: float | None = None
     note: str | None = None
+    currency: str | None = None
+    """As written, or None when the submitter named none."""
 
     @property
     def aggregatable(self) -> bool:
@@ -273,6 +293,8 @@ class AggregateCoverage(BaseModel):
     rows: int = Field(ge=0)
     included: int = Field(ge=0)
     total: float | None = None
+    currencies: list[str] = Field(default_factory=list)
+    """Every currency named. With more than one there is no total: `$100 + €100` is not 200."""
 
     @property
     def coverage(self) -> float | None:
@@ -286,4 +308,4 @@ class AggregateCoverage(BaseModel):
 
     @property
     def is_complete(self) -> bool:
-        return self.rows > 0 and self.included == self.rows
+        return self.total is not None and self.included == self.rows

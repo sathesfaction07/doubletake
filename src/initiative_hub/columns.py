@@ -13,6 +13,8 @@ Three outcomes matter and they are not degrees of the same thing:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date
+from itertools import zip_longest
 
 from .models import Ambiguity, ColumnOrder, ColumnVerdict, DateReading
 
@@ -43,7 +45,9 @@ def infer_order(field: str, readings: Sequence[DateReading]) -> ColumnVerdict:
         conflicting: list[ColumnOrder] = []
     elif len(orders) > 1:
         order = ColumnOrder.CONFLICTING
-        evidence = [reading.raw for reading in informative]
+        # Both sides in turn: the first five of a column can all come from one of them.
+        sides = [[r.raw for r in informative if r.implied_order is o] for o in orders]
+        evidence = [raw for pair in zip_longest(*sides) for raw in pair if raw is not None]
         conflicting = sorted(orders, key=lambda item: item.value)
     elif len(orders) == 1:
         order = next(iter(orders))
@@ -67,16 +71,17 @@ def infer_order(field: str, readings: Sequence[DateReading]) -> ColumnVerdict:
     )
 
 
-def resolve(readings: Sequence[DateReading], verdict: ColumnVerdict) -> list[tuple[DateReading, object]]:
-    """Pair each reading with the date the inferred order gives it, or None.
+def resolve(
+    readings: Sequence[DateReading], verdict: ColumnVerdict
+) -> list[tuple[DateReading, date | None]]:
+    """Pair each reading with its date, or None.
 
-    Returns None for every reading when the order is not established, rather than falling back to a
-    default. A default here is the entire failure being examined: it would produce a full column of
-    plausible dates from a column that establishes nothing.
+    A value that can be only one date needs no order. An ambiguous one gets a date only when the
+    column established an order, and None otherwise, rather than falling back to a default. A
+    default here is the entire failure being examined: it would produce a full column of plausible
+    dates from a column that establishes nothing.
     """
-    if not verdict.order.is_established:
-        return [(reading, None) for reading in readings]
-    return [(reading, reading.under(verdict.order)) for reading in readings]
+    return [(reading, reading.only_date or reading.under(verdict.order)) for reading in readings]
 
 
 def rows_at_risk(readings: Sequence[DateReading]) -> list[DateReading]:

@@ -97,8 +97,8 @@ class TestReport:
     def test_fails_when_the_dataset_is_not_aggregatable(self, runner, env):
         result = runner.invoke(cli, ["report"], env=env)
         assert result.exit_code == 1
-        assert "not aggregatable" in result.output
-        assert "caveat travelling with it" in result.output
+        assert "needs the caveats above" in result.output
+        assert "caveats above travelling with it" in result.output
 
     def test_sliced_shows_per_team_knowability(self, runner, env):
         result = runner.invoke(cli, ["report", "--sliced"], env=env)

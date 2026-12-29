@@ -17,7 +17,10 @@ from .models import Ambiguity, ColumnOrder, DateReading
 
 # Two numeric fields and a year, separated by / - or . Anchored, because a date embedded in prose is
 # a different problem and silently pulling one out of a sentence would invent structure.
-NUMERIC = re.compile(r"^\s*(\d{1,4})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{2,4})\s*$")
+# The year has two or four digits: `03/04/202` is a slip of the finger, not the year 202.
+NUMERIC = re.compile(r"^\s*(\d{1,2})\s*[/\-.]\s*(\d{1,2})\s*[/\-.]\s*(\d{4}|\d{2})\s*$")
+# Outside these years a date is a typing error. Refused, so that it is seen.
+YEARS = range(1900, 2101)
 
 # A spelled-out month. Accepted because these values cannot be misread in themselves -- and NOT
 # because they help with the numeric ones. An earlier comment here claimed that one `04 Mar 2026` in
@@ -36,11 +39,14 @@ MONTH_NAMES = {
 }
 
 TEXTUAL = re.compile(
-    r"^\s*(?:(\d{1,2})\s*[-\s/]\s*([A-Za-z]{3,9})|([A-Za-z]{3,9})\s*[-\s/]\s*(\d{1,2}))"
-    r"\s*[,\-\s/]\s*(\d{2,4})\s*$"
+    r"^\s*(?:(\d{1,2})(?:st|nd|rd|th)?\s*[-\s/]\s*([A-Za-z]{3,9})\.?"
+    r"|([A-Za-z]{3,9})\.?\s*[-\s/]\s*(\d{1,2})(?:st|nd|rd|th)?)"
+    r"\s*[,\-\s/]\s*(\d{4}|\d{2})\s*$",
+    re.IGNORECASE,
 )
 
-ISO = re.compile(r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*$")
+# Year first is read one way only, whatever the separator. A time after it changes nothing.
+ISO = re.compile(r"^\s*(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?:[T ]\d{1,2}:\d{2}[\d:.,]*\s*(?:Z|[+-]\d{2}:?\d{2})?)?\s*$")
 
 
 def _year(raw: str) -> int | None:
@@ -62,7 +68,7 @@ def _year(raw: str) -> int | None:
 
 
 def _build(year: int | None, month: int, day: int) -> date | None:
-    if year is None:
+    if year not in YEARS:
         return None
     try:
         return date(year, month, day)
@@ -83,7 +89,7 @@ def read(raw: str, *, row: int | None = None) -> DateReading:
     # ISO first. Unambiguous by construction, which is the entire argument for using it.
     iso = ISO.match(text)
     if iso:
-        parsed = _build(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)))
+        parsed = _build(int(iso.group(1)), int(iso.group(3)), int(iso.group(4)))
         if parsed is not None:
             return DateReading(
                 raw=raw, ambiguity=Ambiguity.UNAMBIGUOUS,

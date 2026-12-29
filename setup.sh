@@ -269,7 +269,9 @@ assert totals.inference_wrong == 0
 assert totals.fixed_silently_wrong >= 39
 assert totals.columns_looking_healthy == 2
 print()
-print(f"     fixed-locale parser:  {totals.fixed_silently_wrong} silently wrong, "
+print(f"     one parser for all:   {totals.day_first_silently_wrong} silently wrong reading day first, "
+      f"{totals.month_first_silently_wrong} reading month first")
+print(f"     worse order per team: {totals.fixed_silently_wrong} silently wrong, "
       f"{totals.fixed_parse_failures} parse failures")
 print(f"     inference:            {totals.inference_wrong} wrong, "
       f"{totals.inference_refused} refused")
@@ -283,8 +285,10 @@ coverage = report.amount_coverage
 assert not coverage.is_complete
 assert report.amount_kinds[FieldKind.WRONG_UNIT] >= 1
 print()
-print(f"     amount column: total {coverage.total:,.0f} at {coverage.coverage:.1%} coverage, "
-      f"{coverage.excluded} row(s) excluded")
+assert coverage.total is None
+print(f"     amount column: NO TOTAL. The amounts are in {' and '.join(coverage.currencies)}, and "
+      f"{coverage.excluded} row(s) hold no amount.")
+print("       An earlier version added them and printed 4,412,700.")
 print(f"       kinds: " + "  ".join(
     f"{kind.value}={count}" for kind, count in report.amount_kinds.items() if count
 ))

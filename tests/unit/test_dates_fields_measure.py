@@ -504,7 +504,8 @@ class TestPropertiesOverTheShippedCorpus:
 
     def test_the_amount_column_is_incomplete_and_says_so(self, corpus):
         report = analyse(corpus, date_field="target_date", amount_field="annual_saving")
-        assert report.amount_coverage.total is not None
+        assert report.amount_coverage.currencies == ["$", "£"]
+        assert report.amount_coverage.total is None
         assert not report.amount_coverage.is_complete
         assert report.amount_kinds[FieldKind.WRONG_UNIT] >= 1
         assert report.amount_kinds[FieldKind.FREE_TEXT] >= 1

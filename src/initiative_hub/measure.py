@@ -21,7 +21,7 @@ from datetime import date
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .columns import infer_order
+from .columns import infer_order, resolve
 from .models import Ambiguity, ColumnOrder, ColumnVerdict, DateReading
 
 
@@ -75,17 +75,18 @@ class InferenceScore(BaseModel):
     rows: int = Field(ge=0)
     resolved: int = Field(ge=0)
     refused: int = Field(ge=0)
-    """Rows left unresolved because the column established no order. VISIBLE by construction."""
+    """Rows left without a date: ambiguous in a column without an order, or unreadable. VISIBLE by
+    construction."""
 
     correct: int = Field(ge=0)
     wrong: int = Field(ge=0)
 
     @property
     def accuracy_on_resolved(self) -> float | None:
-        """Correctness among rows it was willing to answer. None when it answered none."""
-        if self.resolved == 0:
-            return None
-        return self.correct / self.resolved
+        """Correctness among answers whose true date is known. None when there is none: an answer
+        that cannot be checked is not a wrong one."""
+        checked = self.correct + self.wrong
+        return self.correct / checked if checked else None
 
     @property
     def refusal_rate(self) -> float | None:
@@ -162,15 +163,9 @@ def score_fixed(
 def score_inference(
     readings: Sequence[DateReading], truth: Sequence[date | None], verdict: ColumnVerdict
 ) -> InferenceScore:
-    """Score inference, which declines to answer when the column establishes no order."""
-    if not verdict.order.is_established:
-        return InferenceScore(
-            rows=len(readings), resolved=0, refused=len(readings), correct=0, wrong=0
-        )
-
+    """Score inference, which declines to answer an ambiguous value in a column without an order."""
     resolved = refused = correct = wrong = 0
-    for reading, actual in zip(readings, truth, strict=True):
-        produced = reading.under(verdict.order)
+    for (_, produced), actual in zip(resolve(readings, verdict), truth, strict=True):
         if produced is None:
             refused += 1
             continue
@@ -210,7 +205,15 @@ class Rollup(BaseModel):
     unknowable: int = Field(ge=0)
     conflicting: int = Field(ge=0)
     fixed_silently_wrong: int = Field(ge=0)
+    """Each column under ITS worse order, added up. No one parser does this badly everywhere: see
+    the next two for what one parser, used on every column, does."""
+
+    day_first_silently_wrong: int = Field(default=0, ge=0)
+    month_first_silently_wrong: int = Field(default=0, ge=0)
     fixed_parse_failures: int = Field(ge=0)
+    scored: int = Field(default=0, ge=0)
+    """Rows with a known true date that inference answered. At 0, nothing was tested."""
+
     inference_refused: int = Field(ge=0)
     inference_wrong: int = Field(ge=0)
 
@@ -257,7 +260,10 @@ def rollup(comparisons: Sequence[ColumnComparison]) -> Rollup:
             1 for item in comparisons if item.verdict.order is ColumnOrder.CONFLICTING
         ),
         fixed_silently_wrong=sum(item.silently_wrong for item in worse),
+        day_first_silently_wrong=sum(item.day_first.silently_wrong for item in comparisons),
+        month_first_silently_wrong=sum(item.month_first.silently_wrong for item in comparisons),
         fixed_parse_failures=sum(item.parse_failures for item in worse),
+        scored=sum(item.inference.correct + item.inference.wrong for item in comparisons),
         inference_refused=sum(item.inference.refused for item in comparisons),
         inference_wrong=sum(item.inference.wrong for item in comparisons),
         columns_looking_healthy=sum(1 for item in worse if item.looks_healthy),

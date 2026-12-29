@@ -29,7 +29,8 @@ its absence.
 
 ## The Headline: Knowability Is Set by Submission Timing, Not Data Volume
 
-Ambiguity needs only `day ≤ 12`, because `month ≤ 12` always is. So `p = 144/365 = 0.3945`, and a
+A date proves nothing about its order when `day ≤ 12`, because `month ≤ 12` always is. So
+`p = 144/365 = 0.3945` (12 of the 144, such as `05/05`, read the same both ways), and a
 column of `n` dates carries no disambiguating value with probability `p**n`:
 
 ```
@@ -54,7 +55,7 @@ A monthly reporting deadline puts every submission in days 1–12, so every valu
 **every column is unknowable regardless of row count.** Quadrupling the rows changes nothing, and a
 test asserts it.
 
-**A team with 500 rows and a month-end deadline is worse off than a team with 6 rows spread through
+**A team with 500 rows and a deadline in the first days of the month is worse off than a team with 6 rows spread through
 the month.** The probability table ships with that caveat attached rather than as reassurance.
 
 ---
@@ -65,26 +66,36 @@ the month.** The probability table ships with that caveat attached rather than a
 |:--|:--|:--|
 | when it cannot tell | answers anyway | refuses |
 | trace left behind | **none** | a counted refusal |
-| on this corpus | **39 silently wrong** | **0 wrong, 48 refused** |
+| on this corpus | **4 silently wrong** reading day first everywhere, **35** reading month first | **0 wrong, 32 refused** (28 read two ways, 4 unreadable) |
 
 Both read the unambiguous values correctly, and neither can invent information a column does not
 contain. The difference is what they do when they cannot tell.
 
 **Refusals are not a cost paid for accuracy. They are the same uncertainty, made visible.**
 
+The zero is partly built in: these teams are made so that one team's evidence is never misleading. If
+nine people in a column write month first and one writes day first, and only that one happens to use a
+day above 12, inference reads all ten his way and is silently wrong too. More proving rows make that
+less likely; `report` shows how many there were.
+
+A date that can be only one date, such as `2026-04-03`, is never refused, whatever its column is.
+
 ### And the dangerous signature is per team, not fleet-wide
 
 ```
 team           rows        order  inform  ambig  fixWrong  fixFail  looksOK  refused
-engineering      10  conflicting       4      6         6        2    False       10
-facilities        4   unknowable       0      0         0        0    False        4
+engineering      10  conflicting       4      6         6        2    False        6
+facilities        4   unknowable       0      0         0        0    False        0
 finance          14  month_first       9      4         4        9    False        0
 logistics        15    day_first      10      4         4       10    False        0
 marketing         4        empty       0      0         0        4    False        4
-procurement      14   unknowable       0      6         6        0     True       14
+procurement      14   unknowable       0      6         6        0     True        6
 quality          16   unknowable       0     16        16        0     True       16
 support          12    day_first       9      3         3        9    False        0
 ```
+
+(`fixWrong` is the worse of the two orders for that team. The column adds up to 39, which no single
+parser reaches.)
 
 The fleet-wide view shows **34 parse failures**, so someone would investigate. But `quality` and
 `procurement` see **zero failures in their own slices** and a wrong date in every ambiguous row.
@@ -107,8 +118,8 @@ another's silent ones.
 `unknowable` means one answer exists and we cannot tell which. `conflicting` means **no answer
 exists**. Only the second fails `check`.
 
-`resolve()` returns `None` for every row when the order is not established, rather than defaulting. A
-default is the entire failure being examined.
+`resolve()` returns `None` for every ambiguous row when the order is not established, rather than
+defaulting. A default is the entire failure being examined.
 
 ---
 
@@ -155,9 +166,14 @@ $12,000 + $12,000 + 15%  =  $24,000   coverage  67%   complete=False
 ```
 
 It is the interesting case because it **parses perfectly** — invisible to any check that looks for
-parse failures. Detection is not general, and the limit is stated: only the percent sign is caught,
-because it is punctuation rather than a word. `3 hours/week` lands in `FREE_TEXT`, and dollars mixed
-with euros is not detected at all.
+parse failures. `3 hours/week` lands in `FREE_TEXT`.
+
+**Currencies are kept apart.** `$100` and `€100` in one column give no total, because nothing here has
+an exchange rate. An amount without a currency is taken to be in the one the others name.
+
+**Numbers read two ways as well.** `12.000` is twelve, or twelve thousand written the German way, and
+`12,5` is twelve and a half or a slip. Both are refused and named (`two_ways`). `12,000` is read as
+twelve thousand: that is a guess, and a safe one, since money has no thousandths.
 
 ---
 
@@ -179,9 +195,9 @@ doubletake explain 2026-04-03       # unambiguous, and not evidence
 
 | Command | Purpose | Exit |
 |:--|:--|:--|
-| `check` | What the dataset establishes about its own format | **1** on a `conflicting` column or unreadable row |
-| `report` | Full intake report, `--sliced` for per-team | **1** if not aggregatable |
-| `audit` | Fixed-locale parser vs inference against known dates | **1** only if *inference* is wrong |
+| `check` | What the dataset establishes about its own format | **1** on a `conflicting` column, an unreadable row, or no readable date at all |
+| `report` | Full intake report, `--sliced` for per-team | **1** if the total needs a caveat; each one is listed |
+| `audit` | Fixed-locale parser vs inference against known dates | **1** only if *inference* is wrong, or nothing could be scored |
 | `rows-needed` | The probability arithmetic | 0 |
 | `explain` | One value, read both ways | 0 |
 | `fields` / `dates` | Every non-clean value, with its interpretation | 0 |
@@ -196,7 +212,7 @@ a gate that fires whenever a team submits on the first of the month gets switche
 ## Testing
 
 ```bash
-pytest                          # 111 tests, ~0.2s
+pytest                          # 156 tests, about a second
 pytest --cov=initiative_hub --cov-report=term-missing
 ```
 
@@ -206,6 +222,24 @@ value must occur.** Nothing is mocked, because nothing talks to a network.
 
 One test reverses the `SCALES` tuple and asserts identical results, because a comment claimed an
 ordering that does nothing.
+
+---
+
+## Found Later
+
+In December 2026 the code was read again and given files like the ones people send. All 111 tests had
+passed while these were wrong. Each now has a test that failed before:
+
+| What went wrong | Now |
+|:--|:--|
+| **The tool chose silently in the amount column**, which is the mistake it exists to expose: `12,5` was read as 125, `12.000` as 12, `1.234,56` as 1.23 | Refused and named |
+| **Its own example total, 4,412,700, added pounds to dollars** | No total, and the reason |
+| Dates with only one meaning, such as `2026-04-03`, were refused along with their neighbours: 48 refusals, of which 16 were needless | 32 |
+| "39 silently wrong" was called the result of one parser. It added up a different parser for each team | 4 or 35, for one parser used everywhere |
+| `03/04/202` was accepted as the year 202, and `2026/04/03` was unreadable | The other way round |
+| "Aggregatable" ignored unreadable dates and submissions counted twice | Every caveat is listed |
+| One broken line, a missing file or a misspelt field: a stack trace, or a check of nothing that passed | Reported by line, or one plain error (exit 2) |
+| `report --sliced` needed a file of true dates, which real submissions never have | Optional |
 
 ---
 
@@ -251,7 +285,7 @@ parser nobody runs; a team picks one order and lives with it.
 differ only in loudness, and keying on silent errors alone made `max` return whichever came first —
 hiding a locale mismatch that was visible as a parse failure under the other order.
 
-**Inference refuses on 48 of 89 rows here.** More than half. A consumer who needs a date for every row
+**Inference refuses on 32 of 89 rows here.** More than a third. A consumer who needs a date for every row
 gains nothing from being told the truth is unavailable, and that is the honest cost.
 
 **Nothing here fixes an unknowable column.** The tool reports it; the fixes are upstream — an ISO date

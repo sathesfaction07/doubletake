@@ -138,9 +138,9 @@ asserts in CI; a chart does not.
 **Bad**
 
 - `WRONG_UNIT` detection is **not general**. Only the percent sign is caught, because it is
-  punctuation rather than a word. `3 hours/week` lands in `FREE_TEXT`, and a column mixing dollars
-  with euros is not detected at all. One unit error is caught; unit checking is not solved
-- Five `FieldKind` values and four `Ambiguity` values is a lot of vocabulary for what a submitter
+  punctuation rather than a word. `3 hours/week` lands in `FREE_TEXT`. Mixed currencies are caught
+  since December 2026, when submitters wrote the currency. Unit checking in general is not solved
+- Six `FieldKind` values and four `Ambiguity` values is a lot of vocabulary for what a submitter
   thinks of as "a number" and "a date"
 - Refusing to coerce a range means a submitter who honestly wrote `5000-8000` contributes nothing to
   the total, while one who guessed `6500` contributes fully. The honest answer is penalised

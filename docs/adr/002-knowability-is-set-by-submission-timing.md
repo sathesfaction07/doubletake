@@ -47,7 +47,7 @@ A monthly reporting deadline puts every submission in days 1–12. Every value i
 test asserts that.
 
 **So the risk is set by WHEN people submit, not by how much data you have.** A team with 500 rows and
-a month-end deadline is worse off than a team with 6 rows spread through the month, which inverts the
+a deadline in the first days of the month is worse off than a team with 6 rows spread through the month, which inverts the
 intuition the probability table creates. The table ships with the caveat attached rather than as a
 standalone reassurance.
 
@@ -79,7 +79,7 @@ does not contain. The difference is **what they do when they cannot tell**.
 |:--|:--|:--|
 | when it cannot tell | answers anyway | refuses |
 | trace left behind | none | a counted refusal |
-| corpus result | **39 silently wrong** | **0 wrong, 48 refused** |
+| corpus result | **4 silently wrong** (day first everywhere) or **35** (month first) | **0 wrong, 32 refused** |
 
 Refusals are not a cost being paid for accuracy. They are **the same uncertainty, made visible.**
 
@@ -92,12 +92,12 @@ On the shipped corpus, two of eight teams qualify:
 
 ```
 team           rows        order  inform  ambig  fixWrong  fixFail  looksOK  refused
-engineering      10  conflicting       4      6         6        2    False       10
-facilities        4   unknowable       0      0         0        0    False        4
+engineering      10  conflicting       4      6         6        2    False        6
+facilities        4   unknowable       0      0         0        0    False        0
 finance          14  month_first       9      4         4        9    False        0
 logistics        15    day_first      10      4         4       10    False        0
 marketing         4        empty       0      0         0        4    False        4
-procurement      14   unknowable       0      6         6        0     True       14
+procurement      14   unknowable       0      6         6        0     True        6
 quality          16   unknowable       0     16        16        0     True       16
 support          12    day_first       9      3         3        9    False        0
 ```
@@ -151,7 +151,7 @@ figure describes the other.
 
 **Bad**
 
-- Inference refuses on **48 of 89 rows** in this corpus. That is more than half, and a consumer who
+- Inference refuses on **32 of 89 rows** in this corpus. That is more than a third, and a consumer who
   needs a date for every row gains nothing from being told the truth is unavailable
 - `CONFLICTING` fails `check` while `UNKNOWABLE` does not, and the boundary is a judgement. A team
   could reasonably want the opposite: unknowable data is unusable, whereas a conflicting column might

@@ -15,13 +15,14 @@ from collections.abc import Iterator, Sequence
 from datetime import date
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .columns import crossing_period_boundary, infer_order, rows_at_risk, worst_divergence
 from .dates import read
 from .fields import coverage, kind_counts, read_number
 from .models import (
     AggregateCoverage,
+    ColumnOrder,
     ColumnVerdict,
     DateReading,
     FieldKind,
@@ -30,12 +31,30 @@ from .models import (
 )
 
 
-def _rows(path: Path) -> Iterator[tuple[int, dict]]:
-    with path.open(encoding="utf-8") as handle:
-        for number, line in enumerate(handle, start=1):
-            text = line.strip()
-            if text:
-                yield number, json.loads(text)
+class InputError(Exception):
+    """The input cannot be used at all, or a setting names something it does not hold."""
+
+
+def _rows(path: Path, problems: list[str]) -> Iterator[tuple[int, dict]]:
+    """The JSON object on each line. A line that is not one goes to `problems`."""
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError as error:
+        raise InputError(f"{path}: {error.strerror}") from error
+    except UnicodeDecodeError as error:
+        raise InputError(f"{path}: not a UTF-8 text file") from error
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as error:
+            problems.append(f"{path.name}:{number}: not JSON: {error.msg}")
+            continue
+        if isinstance(row, dict):
+            yield number, row
+        else:
+            problems.append(f"{path.name}:{number}: not a JSON object")
 
 
 def load_submissions(path: Path) -> tuple[list[Submission], list[str]]:
@@ -47,7 +66,8 @@ def load_submissions(path: Path) -> tuple[list[Submission], list[str]]:
     """
     submissions: list[Submission] = []
     problems: list[str] = []
-    for number, row in _rows(path):
+    seen: dict[str, int] = {}
+    for number, row in _rows(path, problems):
         try:
             submissions.append(
                 Submission(
@@ -61,19 +81,35 @@ def load_submissions(path: Path) -> tuple[list[Submission], list[str]]:
                     },
                 )
             )
-        except (KeyError, TypeError) as error:
-            problems.append(f"{path.name}:{number}: {error}")
+        except KeyError as error:
+            problems.append(f"{path.name}:{number}: no {error}")
+            continue
+        except ValidationError as error:
+            names = ", ".join(str(item["loc"][0]) for item in error.errors())
+            problems.append(f"{path.name}:{number}: not text: {names}")
+            continue
+        name = submissions[-1].submission_id
+        if name in seen:
+            problems.append(f"{path.name}:{number}: {name!r} is also on line {seen[name]}")
+        seen.setdefault(name, number)
     return submissions, problems
+
+
+def require_field(submissions: Sequence[Submission], field: str) -> None:
+    """A misspelt field name reads as a column of blanks, and a blank column has nothing wrong."""
+    known = {"team", "title"} | {key for item in submissions for key in item.raw_fields}
+    if submissions and field not in known:
+        raise InputError(f"no submission has a field {field!r}. Known: {', '.join(sorted(known))}")
 
 
 def load_truth(path: Path) -> tuple[dict[str, date], list[str]]:
     """Known true dates per submission id. Synthetic corpus only."""
     truth: dict[str, date] = {}
     problems: list[str] = []
-    for number, row in _rows(path):
+    for number, row in _rows(path, problems):
         try:
             truth[row["submission_id"]] = date.fromisoformat(row["target_date"])
-        except (KeyError, ValueError) as error:
+        except (KeyError, TypeError, ValueError) as error:
             problems.append(f"{path.name}:{number}: {error}")
     return truth, problems
 
@@ -144,10 +180,34 @@ class DatasetReport(BaseModel):
     def is_aggregatable(self) -> bool:
         """True when a total over this dataset would mean what it appears to mean.
 
-        Requires the date order to be established AND every amount to have been usable. Anything
-        less and a figure computed here needs a caveat travelling with it.
+        Requires every date and every amount to have been usable, every row readable, and no
+        submission sent twice: the total holds the amounts of both copies. Anything less and a
+        figure computed here needs a caveat travelling with it.
         """
-        return self.date_verdict.order.is_established and self.amount_coverage.is_complete
+        return not self.caveats
+
+    @property
+    def caveats(self) -> list[str]:
+        """What stands between the total and what it appears to mean, one line each."""
+        dates, amounts = self.date_verdict, self.amount_coverage
+        found = []
+        if self.rows == 0:
+            found.append("there are no submissions")
+        if dates.ambiguous and not dates.order.is_established:
+            found.append(f"{dates.ambiguous} date(s) read two ways and the column settles neither")
+        if dates.order is ColumnOrder.CONFLICTING:
+            found.append("the dates were written in both orders")
+        if dates.unparseable:
+            found.append(f"{dates.unparseable} date(s) are missing or unreadable")
+        if amounts.excluded:
+            found.append(f"{amounts.excluded} amount(s) are not in the total")
+        if len(amounts.currencies) > 1:
+            found.append(f"the amounts are in {', '.join(amounts.currencies)}, so there is no total")
+        if self.duplicates:
+            found.append(f"{self.duplicate_rows} repeated submission(s) are counted again")
+        if self.problems:
+            found.append(f"{len(self.problems)} row(s) have a problem")
+        return found
 
 
 def analyse(
